@@ -388,3 +388,69 @@ test('QCA: a numbered copter answering on the factory address is not numbered ag
         t.end();
     });
 });
+
+const stubSearch = (qca, ok) => {
+    const create = qca._createSession.bind(qca);
+    qca._createSession = id => {
+        const session = create(id);
+        session.search = () => {
+            if (ok) session.isConnected = () => true;
+            return Promise.resolve(ok);
+        };
+        return session;
+    };
+};
+
+test('QCA: a copter on a channel outside the groups is connected as it is', t => {
+    const {qca, adapter} = loadQcaWithFakeRadio(new Set(['E7E7E7E7E7']));
+    stubSearch(qca, true);
+    return qca.connectLostCopter({channel: 67, number: null, id: 'new'}).then(ok => {
+        t.equal(ok, true);
+        const factory = qca.sessions.get('new');
+        t.equal(factory.link.config.channel, 67, 'the session talks on the copter channel');
+        t.equal(uri.addressToHex(factory.link.config.address), 'E7E7E7E7E7', 'address unchanged');
+        t.equal(qca.getForeignChannel('new'), 67);
+        t.equal(qca.getCopters().find(c => c.id === 'new').ownChannel, 67, 'the palette sees the channel');
+        t.equal(qca.copter(1).crazyflieSession.link.config.channel, 80, 'numbered copters stay in the group');
+
+        const calls = [];
+        qca.assignCopterNumber = (from, number) => {
+            calls.push([from, number]);
+            return Promise.resolve(true);
+        };
+        qca._factoryIdentity = {number: null, channel: 67};
+        qca._autoNumberArmed = true;
+        qca._maybeAutoNumber();
+        t.same(calls, [], 'not numbered: numbering would move it into the group');
+
+        factory.isConnected = () => false;
+        adapter.log.length = 0;
+        return qca._scanCopters();
+    }).then(found => {
+        t.ok(found.indexOf('new') !== -1, 'the next search finds it again');
+        t.ok(adapter.log.indexOf('channel:67') !== -1, 'searched on its channel');
+        t.end();
+    });
+});
+
+test('QCA: a copter that does not answer on its channel is looked for in the group again', t => {
+    const {qca} = loadQcaWithFakeRadio(new Set());
+    stubSearch(qca, false);
+    return qca.connectLostCopter({channel: 67, number: null, id: 'new'}).then(ok => {
+        t.equal(ok, false);
+        t.equal(qca.getForeignChannel('new'), null);
+        t.equal(qca.sessions.get('new').link.config.channel, 80, 'factory session back on the factory channel');
+        t.end();
+    });
+});
+
+test('QCA: a number already connected in the group is not taken by a copter of another channel', t => {
+    const {qca} = loadQcaWithFakeRadio(new Set());
+    const two = qca._ensureSession(2);
+    two.isConnected = () => true;
+    return qca.connectLostCopter({channel: 67, number: 2, id: 2}).then(ok => {
+        t.equal(ok, false);
+        t.equal(qca.sessions.get(2), two, 'the connected copter is kept');
+        t.end();
+    });
+});
