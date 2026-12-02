@@ -388,3 +388,57 @@ test('QCA: a numbered copter answering on the factory address is not numbered ag
         t.end();
     });
 });
+
+const waitMs = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test('QCA: a lost copter is probed until it answers, then searched; no give-up after a minute', t => {
+    const {qca} = loadQcaWithFakeRadio(new Set());
+    qca._reconnectProbeMs = 5;
+    qca._reconnectSlowProbeMs = 5;
+    const session = qca._ensureSession(2);
+    let answers = false;
+    let probes = 0;
+    let searches = 0;
+    qca.checkDonglePresent = () => Promise.resolve(true);
+    qca._probeCopter = () => {
+        probes += 1;
+        return Promise.resolve(answers);
+    };
+    session.search = () => {
+        searches += 1;
+        session.isConnected = () => true;
+        return Promise.resolve(true);
+    };
+    qca._scheduleReconnect(2);
+    return waitMs(400).then(() => {
+        t.ok(probes > 12, `still probing after more than 12 tries (${probes})`);
+        t.equal(searches, 0, 'no full search while the copter is silent');
+        t.ok(qca.getCopters().every(c => c.id !== 2 || c.reconnecting !== false));
+        answers = true;
+        return waitMs(60);
+    }).then(() => {
+        t.equal(searches, 1, 'searched once it answered');
+        t.notOk(qca._reconnectTimers.has(2), 'stops when connected');
+        t.end();
+    });
+});
+
+test('QCA: changing the group cancels the background reconnect', t => {
+    const {qca} = loadQcaWithFakeRadio(new Set());
+    qca._reconnectProbeMs = 5;
+    qca._ensureSession(3);
+    let probes = 0;
+    qca._probeCopter = () => {
+        probes += 1;
+        return Promise.resolve(false);
+    };
+    qca._scheduleReconnect(3);
+    return waitMs(30).then(() => qca.setRadioGroup(2)).then(() => {
+        const after = probes;
+        t.equal(qca._reconnectTimers.size, 0);
+        return waitMs(40).then(() => {
+            t.equal(probes, after, 'no probes after the group change');
+            t.end();
+        });
+    });
+});
