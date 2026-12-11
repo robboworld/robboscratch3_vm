@@ -2,6 +2,12 @@ const Cast = require('../util/cast');
 const MathUtil = require('../util/math-util');
 const Timer = require('../util/timer');
 
+/** Time of a move by the speed menu: only firmware before 5, newer firmware reports the end of a move itself. */
+const servoMoveMs = (speed, degrees) => 2.3 * (speed + 0.4) * 350 * degrees / 180;
+
+const toAngle = value => Math.round(MathUtil.clamp(Cast.toNumber(value), 0, 180));
+
+const toSpeed = value => Math.round(MathUtil.clamp(Cast.toNumber(value), 0, 7));
 
 class Scratch3RobotBlocks {
     constructor (runtime) {
@@ -11,14 +17,10 @@ class Scratch3RobotBlocks {
          */
          this.runtime = runtime;
          this.sound_flag=0;
-         this.pos_ll=90;
-         this.pos_rl=90;
-         this.pos_lf=90;
-         this.pos_rf=90;
-         this.pos_lh=90;
-         this.pos_rh=90;
+         // firmware index of a servo: left foot, right foot, left leg, right leg, left hand, right hand
+         this.pos=[90,90,90,90,90,90];
+         this.legacy_move_end=0;
          this.matrix="0000000000000000000000000000000000000000000000000000000000000000";
-         this.block_time=Date.now();
          this.sound_time=Date.now();
          this.ledMatrixState= [];
          this.ledMatrixState[7]=0;
@@ -181,7 +183,6 @@ class Scratch3RobotBlocks {
          this.TEXT_MASS['.']=[96,	96,	0];
          this.doing=Date.now();
       //  this.power = Math.round(this.power_in_percent* 0.63);
-      this.flag=1;
     }
 
     /**
@@ -203,137 +204,58 @@ class Scratch3RobotBlocks {
 //            robot_motors_off:this.robot_motors_off,
         };
     }
-    otto_move_servo(args,util){
-      if(this.block_time<Date.now())
-      {
-        if(this.flag==1)
-        {
-        if(Number(args.SERVO_DIST)>179)
-          args.SERVO_DIST="180";
-        if(Number(args.SERVO_DIST)<0)
-          args.SERVO_DIST="0";
-        this.runtime.OCA.move_servo_one(Number(args.OTTO_SERVO),Number(args.SERVO_DIST),Number(args.SERVO_SPEED));
+    _isMoving(){
+      const oca = this.runtime.OCA;
+      return oca.reports_motion() ? oca.is_moving() : Date.now() < this.legacy_move_end;
+    }
 
-        switch(Number(args.OTTO_SERVO))
-        {
-          case 2: //left leg
-          {
-            this.block_time = Date.now() + 2.3 * (Number(args.SERVO_SPEED) + 0.4) * 350 * Math.max(Math.abs(this.pos_ll - Number(args.SERVO_DIST))) / 180;
-            this.pos_ll=Number(args.SERVO_DIST);
-          break;
-          }
-          case 3: //right leg
-          {
-            this.block_time = Date.now() + 2.3 * (Number(args.SERVO_SPEED) + 0.4) * 350 * Math.max(Math.abs(this.pos_rl - Number(args.SERVO_DIST))) / 180;
-            this.pos_rl=Number(args.SERVO_DIST);
-          break;
-          }
-          case 0: //left foot
-          {
-            this.block_time = Date.now() + 2.3 * (Number(args.SERVO_SPEED) + 0.4) * 350 * Math.max(Math.abs(this.pos_lf - Number(args.SERVO_DIST))) / 180;
-            this.pos_lf=Number(args.SERVO_DIST);
-          break;
-          }
-          case 1://right foot
-          {
-            this.block_time = Date.now() + 2.3 * (Number(args.SERVO_SPEED) + 0.4) * 350 * Math.max(Math.abs(this.pos_rf - Number(args.SERVO_DIST))) / 180;
-            this.pos_rf=Number(args.SERVO_DIST);
-          break;
-          }
-          case 4://left hand
-          {
-            this.block_time = Date.now() + 2.3 * (Number(args.SERVO_SPEED) + 0.4) * 350 * Math.max(Math.abs(this.pos_lh - Number(args.SERVO_DIST))) / 180;
-            this.pos_lh=Number(args.SERVO_DIST);
-          break;
-          }
-          case 5://right hand
-          {
-            this.block_time = Date.now() + 2.3 * (Number(args.SERVO_SPEED) + 0.4) * 350 * Math.max(Math.abs(this.pos_rh - Number(args.SERVO_DIST))) / 180;
-            this.pos_rh=Number(args.SERVO_DIST);
-          break;
-          }
-        }
-        this.flag=0;
+    /**
+     * One motion block: waits for the running move, sends its own, waits for the end of it.
+     * The state lives in the stack frame: a stopped project leaves nothing behind.
+     * @param {object} util block utility
+     * @param {number} speed value of the speed menu
+     * @param {object} targets firmware servo index → angle
+     * @param {function()} send command to the device
+     */
+    _move(util,speed,targets,send){
+      const frame = util.stackFrame;
+      if(frame.sent){
+        if(this._isMoving()) util.yield();
+        return;
+      }
+      if(this._isMoving()){
         util.yield();
-        }
-        else {
-          this.flag=1;
-        }
+        return;
       }
-      else
-      {
-            util.yield();
-      }
+      const degrees = Math.max(...Object.keys(targets).map(index => Math.abs((this.pos[index] || 0) - targets[index])));
+      this.legacy_move_end = Date.now() + servoMoveMs(speed,degrees);
+      Object.assign(this.pos,targets);
+      send();
+      frame.sent = true;
+      util.yield();
+    }
+
+    otto_move_servo(args,util){
+      const servo = Number(args.OTTO_SERVO);
+      const angle = toAngle(args.SERVO_DIST);
+      const speed = toSpeed(args.SERVO_SPEED);
+      this._move(util,speed,{[servo]:angle},() => this.runtime.OCA.move_servo_one(servo,angle,speed));
     }
 
     otto_move_servo_foot(args,util) {
-      if(Number(args.OTTO_LF)>179)
-      args.OTTO_LF="180";
-      if(Number(args.OTTO_LF)<0)
-      args.OTTO_LF="0";
-      if(Number(args.OTTO_RF)>179)
-      args.OTTO_RF="180";
-      if(Number(args.OTTO_RF)<0)
-      args.OTTO_RF="0";
-      if(Number(args.OTTO_LL)>179)
-      args.OTTO_LL="180";
-      if(Number(args.OTTO_LL)<0)
-      args.OTTO_LL="0";
-      if(Number(args.OTTO_RL)>179)
-      args.OTTO_RL="180";
-      if(Number(args.OTTO_RL)<0)
-      args.OTTO_RL="0";
-      if(this.block_time<Date.now())
-      {
-        if(this.flag==1)
-        {
-        this.runtime.OCA.move_servo_foot(Number(args.OTTO_LF),Number(args.OTTO_RF),Number(args.OTTO_LL),Number(args.OTTO_RL),Number(args.SERVO_SPEED));
-        this.block_time = Date.now() + 2.3 * (Number(args.SERVO_SPEED) + 0.4) * 350 * Math.max(Math.abs(this.pos_ll - Number(args.OTTO_LL)), Math.abs(this.pos_rl - Number(args.OTTO_RL)), Math.abs(this.pos_lf - Number(args.OTTO_LF)), Math.abs(this.pos_rf - Number(args.OTTO_RF))) / 180;
-        this.pos_ll=Number(args.OTTO_LL);
-        this.pos_rl=Number(args.OTTO_RL);
-        this.pos_lf=Number(args.OTTO_LF);
-        this.pos_rf=Number(args.OTTO_RF);
-        this.flag=0;
-        util.yield();
-        }
-        else {
-          this.flag=1;
-        }
-      }
-      else
-      {
-            util.yield();
-      }
+      const lf = toAngle(args.OTTO_LF);
+      const rf = toAngle(args.OTTO_RF);
+      const ll = toAngle(args.OTTO_LL);
+      const rl = toAngle(args.OTTO_RL);
+      const speed = toSpeed(args.SERVO_SPEED);
+      this._move(util,speed,{0:lf,1:rf,2:ll,3:rl},() => this.runtime.OCA.move_servo_foot(lf,rf,ll,rl,speed));
     }
 
     otto_move_servo_hand(args,util){
-      if(Number(args.OTTO_LH)>179)
-      args.OTTO_LH="180";
-      if(Number(args.OTTO_LH)<0)
-      args.OTTO_LH="0";
-      if(Number(args.OTTO_RH)>179)
-      args.OTTO_RH="180";
-      if(Number(args.OTTO_RH)<0)
-      args.OTTO_RH="0";
-        if(this.block_time<Date.now())
-        {
-          if(this.flag==1)
-          {
-          this.runtime.OCA.move_servo_hand(Number(args.OTTO_LH),Number(args.OTTO_RH),Number(args.SERVO_SPEED));
-          this.block_time = Date.now() + 2.3 * (Number(args.SERVO_SPEED) + 0.4) * 350 * Math.max(Math.abs(this.pos_lh - Number(args.OTTO_LH)), Math.abs(this.pos_rh - Number(args.OTTO_RH))) / 180;
-          this.pos_lh=Number(args.OTTO_LH);
-          this.pos_rh=Number(args.OTTO_RH);
-          this.flag=0;
-          util.yield();
-          }
-          else {
-            this.flag=1;
-          }
-        }
-        else
-        {
-              util.yield();
-        }
+      const lh = toAngle(args.OTTO_LH);
+      const rh = toAngle(args.OTTO_RH);
+      const speed = toSpeed(args.SERVO_SPEED);
+      this._move(util,speed,{4:lh,5:rh},() => this.runtime.OCA.move_servo_hand(lh,rh,speed));
     }
 
     otto_matrix_pix(args,util){
@@ -421,9 +343,12 @@ class Scratch3RobotBlocks {
       if(this.sound_flag==0)
         {
 
-        this.sound_time = setTimeout(()=>{this.sound_flag=2;},args.NOTE_DURA * 250);
+        // duration takes 4 bits of the command (1..15 quarters of a second), the note is an index into sounds
+        const dura = Math.round(MathUtil.clamp(Cast.toNumber(args.NOTE_DURA), 1, 15));
+        const note = this.sounds[Math.round(MathUtil.clamp(Cast.toNumber(args.NOTE_TYPE), 0, this.sounds.length - 1))];
+        this.sound_time = setTimeout(()=>{this.sound_flag=2;},dura * 250);
         this.sound_flag=1;
-        this.runtime.OCA.play_sound(this.sounds[Number(args.NOTE_TYPE)],Number(args.NOTE_DURA));
+        this.runtime.OCA.play_sound(note,dura);
         util.yield();
         }
         else if(this.sound_flag==1)

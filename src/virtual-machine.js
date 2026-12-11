@@ -54,6 +54,9 @@ const CORE_EXTENSIONS = [
  * Handles connections between blocks, stage, and extensions.
  * @constructor
  */
+/** Blocks of a device by device_id. */
+const DEVICE_OPCODE_PREFIXES = {0: 'robot_', 1: 'lab_', 2: 'lab_', 3: 'robot_', 4: 'lab_', 5: 'otto_', 6: 'newcat_', 7: 'iot_'};
+
 class VirtualMachine extends EventEmitter {
     constructor () {
         super();
@@ -62,6 +65,7 @@ class VirtualMachine extends EventEmitter {
         this.LCA = new LaboratoryControlAPI(); //modified_by_Yaroslav //not original
         this.QCA = new QuadcopterControlAPI(); //modified_by_Yaroslav //not original
         this.DCA = new DeviceControlAPI; //modified_by_Yaroslav //not original
+        this.DCA.registerDeviceLinkLostCallback(deviceId => this._stopOnDeviceLinkLost(deviceId));
         this.OCA = new OttoControlAPI; //modified_by_Yaroslav //not original
         this.ACA = new ArduinoControlAPI; //modified_by_Yaroslav //not original
         this.ECA = new EspControlAPI; //modified_by_Yaroslav //not original
@@ -118,6 +122,8 @@ class VirtualMachine extends EventEmitter {
             this.emit(Runtime.PROJECT_START);
         });
         this.runtime.on(Runtime.PROJECT_RUN_START, () => {
+            // any start (flag, click on a stack): what stopped the program last time is no longer news
+            this.DCA.clearLinkLossNotes();
             this.emit(Runtime.PROJECT_RUN_START);
         });
         this.runtime.on(Runtime.PROJECT_RUN_STOP, () => {
@@ -284,6 +290,25 @@ class VirtualMachine extends EventEmitter {
      */
     greenFlag () {
         this.runtime.greenFlag();
+    }
+
+    /**
+     * A USB device dropped out while working: a program that uses it stops instead of running blind.
+     * A program with a copter goes on, the stop would reach a flying copter because of a robot cable.
+     * @param {number} deviceId device_id of the lost device
+     * @return {boolean} the program was stopped
+     */
+    _stopOnDeviceLinkLost (deviceId) {
+        const prefix = DEVICE_OPCODE_PREFIXES[deviceId];
+        if (!prefix || this.runtime.threads.length === 0) return false;
+        // robot blocks drive the 2D simulator now, not the robot
+        if (prefix === 'robot_' && this.runtime.sim_ac) return false;
+        const opcodes = this.runtime.targets.reduce((all, target) => all.concat(
+            Object.keys(target.blocks._blocks).map(id => target.blocks._blocks[id].opcode)), []);
+        if (opcodes.some(opcode => opcode.startsWith('copter_'))) return false;
+        if (!opcodes.some(opcode => opcode.startsWith(prefix))) return false;
+        this.stopAll();
+        return true;
     }
 
     /**
