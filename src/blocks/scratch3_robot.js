@@ -92,6 +92,7 @@ class Scratch3RobotBlocks {
         this.sim_pl = 63;
         this.sim_pr = 63;
         this.sim_int = null;
+        this._timedMotion = null;
         this.distl=0;
         this.distr=0;
         this.minidist = 0;
@@ -178,10 +179,7 @@ class Scratch3RobotBlocks {
             clearInterval(this.motors_off_interval);
             this.motors_off_interval = null;
         }
-        if (this.sim_int != null) {
-            clearInterval(this.sim_int);
-            this.sim_int = null;
-        }
+        this._cancelSimMotion();
         if (this.a_command_unblock_interval != null) {
             clearInterval(this.a_command_unblock_interval);
             this.a_command_unblock_interval = null;
@@ -270,8 +268,7 @@ class Scratch3RobotBlocks {
     if (!robot) {
       this.runtime.sim_ac = false;
       this.runtime.going = false;
-      clearInterval(this.sim_int);
-      this.sim_int = null;
+      this._cancelSimMotion();
       this.runtime.emit('ROBBO_SIM_SPRITES_INVALIDATED', {robot: true, copter: false});
       return util.target;
     }
@@ -370,13 +367,65 @@ class Scratch3RobotBlocks {
     }
   }
 
-  robot_motors_on_for_seconds (args, util) {
+  _cancelSimMotion () {
+      clearInterval(this.sim_int);
+      this.sim_int = null;
+      this._timedMotion = null;
+  }
 
+  _simulateMotorsForSeconds (args, util) {
+      const frame = util.stackFrame;
+      if (!frame.motion) {
+          const duration = Cast.toNumber(args.SECONDS) * 1000;
+          if (!(duration > 0)) return;
+          const target = this.getSimTarget(util);
+          if (!this.runtime.sim_ac) return;
+          this._cancelSimMotion();
+          this.runtime.going = true;
+          this.xc = target.x;
+          this.yc = target.y;
+          const step = this.runtime.threadStepIntervalMs;
+          frame.motion = {
+              target, step, duration, start: this.runtime.currentMSecs,
+              total: Math.round(duration / step), done: 0
+          };
+          this._timedMotion = frame.motion;
+      }
+
+      const motion = frame.motion;
+      // Stop or a newer motor command owns the platform now.
+      if (motion !== this._timedMotion) return;
+      if (!this.runtime.sim_ac || !this.runtime.targets.includes(motion.target)) {
+          this._timedMotion = null;
+          this.runtime.going = false;
+          return;
+      }
+      // Elapsed time schedules the steps but never changes their total.
+      // Bound catch-up work so a delayed VM tick cannot block the UI.
+      const elapsed = this.runtime.currentMSecs - motion.start;
+      const due = elapsed >= motion.duration ? motion.total : Math.floor(elapsed / motion.step);
+      const limit = Math.min(due, motion.done + 4);
+      while (motion.done < limit) {
+          this._simStepMotorSimulation(motion.target, this.sim_pl, this.sim_pr, {trackDist: false});
+          motion.done++;
+      }
+      if (elapsed < motion.duration || motion.done < motion.total) {
+          util.yield();
+          return;
+      }
+      this._timedMotion = null;
+      this.runtime.going = false;
+  }
+
+  robot_motors_on_for_seconds (args, util) {
+      if (util.stackFrame.motion || (this.runtime.sim_ac && !util.stackFrame.timer)) {
+          return this._simulateMotorsForSeconds(args, util);
+      }
 
       clearTimeout(this.robot_motors_on_for_seconds_end_timeout);
        this.robot_motors_on_for_seconds_end_timeout = setTimeout(() => {
           this.runtime.RCA.setRobotPower(0,0,0);
-            clearInterval(this.sim_int);
+            this._cancelSimMotion();
             this.runtime.going=false;
        }, 40);
 
@@ -414,22 +463,9 @@ class Scratch3RobotBlocks {
           if (util.stackFrame.duration <= 0) {
               return;
           }
-          if(this.runtime.sim_ac){
-              const simTarget = this.getSimTarget(util);
-              this.runtime.going=true;
-              this.xc=simTarget.x;
-              this.yc=simTarget.y;
-              simTarget.setXY(this.xc, this.yc);
-              this.sim_int = setInterval(() => {
-                this._simStepMotorSimulation(simTarget, this.sim_pl, this.sim_pr, {trackDist: false});
-              }, this.runtime.threadStepIntervalMs);
-          }
-          else
-          {
           clearInterval(this.motors_on_interval);
           this.runtime.RCA.setRobotPower(this.power_left,this.power_right,0);
           this.runtime.RCA.unblock_A_CommandQueue();
-          }
           util.yield();
       }
   }
@@ -449,7 +485,7 @@ class Scratch3RobotBlocks {
 
     if(this.runtime.sim_ac){
       const simTarget = this.getSimTarget(util);
-      clearInterval(this.sim_int);
+      this._cancelSimMotion();
       this.runtime.going=true;
       this.xc=simTarget.x;
       this.yc=simTarget.y;
@@ -482,7 +518,8 @@ class Scratch3RobotBlocks {
   }
 
   robot_motors_off(args, util){
-      clearInterval(this.sim_int);
+      this._cancelSimMotion();
+      this.runtime.going = false;
       this.last_util=util;
      // console.warn(util);
      // console.warn(this.last_util);
@@ -1146,14 +1183,14 @@ robot_first_draw(util){
           } else{
 
                 util.stackFrame.steps = null;
-                clearInterval(this.sim_int);
+                this._cancelSimMotion();
                 this.distl=0;
                 this.distr=0;
                 this.runtime.going=false;
           }
       } else {
             clearInterval(this.motors_on_interval);
-            clearInterval(this.sim_int);
+            this._cancelSimMotion();
             this.runtime.going=false;
             if (!this.runtime.RCA.isRobotReadyToAcceptCommand()){
                 this.runtime.RCA.block_A_CommandQueue();
@@ -1171,7 +1208,7 @@ robot_first_draw(util){
           this.need_to_stop = false;
           if(this.runtime.sim_ac){
             const simTarget = this.getSimTarget(util);
-            clearInterval(this.sim_int);
+            this._cancelSimMotion();
             this.runtime.going=true;
             this.xc=simTarget.x;
             this.yc=simTarget.y;
@@ -1202,7 +1239,7 @@ robot_first_draw(util){
       if (  (stepsDeltaLeft < util.stackFrame.steps  ) && (stepsDeltaRight < util.stackFrame.steps)  && (!this.need_to_stop)&& (this.distl<Number(args.DEGREES)/230*100/5.636 && this.distr<Number(args.DEGREES)/230*100/5.636) ) { // TODO: сделать корректную проверку для робота без энкодеров
           util.yield();
         } else{
-            clearInterval(this.sim_int);
+            this._cancelSimMotion();
             this.runtime.going=false;
             util.stackFrame.steps = null;
             /*console.warn(this.start_deg);
@@ -1224,7 +1261,7 @@ robot_first_draw(util){
         util.stackFrame.steps = this.check_65535(Math.round(args.DEGREES / DEGREE_RATIO))
         this.stepsInitValueLeft  =  this.runtime.RCA.getLeftPath();
         this.stepsInitValueRight =  this.runtime.RCA.getRightPath();
-        clearInterval(this.sim_int);
+        this._cancelSimMotion();
         this.runtime.going=false;
         clearInterval(this.motors_on_interval);
       if (util.stackFrame.steps <= 0) {
@@ -1256,7 +1293,7 @@ robot_first_draw(util){
           power_right  =   Math.round(30 * 0.63);
         }
 
-        clearInterval(this.sim_int);
+        this._cancelSimMotion();
 
         if(this.runtime.sim_ac){
   //        console.warn(this.sim_pr);
@@ -1306,7 +1343,7 @@ robot_first_draw(util){
               } else{
 
               //      console.log(`robot_turnleft exit function stepsDeltaLeft: ${stepsDeltaLeft} stepsDeltaRight: ${stepsDeltaRight}`);
-                    clearInterval(this.sim_int);
+                    this._cancelSimMotion();
                     util.stackFrame.steps = null;
                     this.runtime.going=false;
                     const simTarget = this.runtime.sim_ac ? this.getSimTarget(util) : null;
@@ -1327,7 +1364,7 @@ robot_first_draw(util){
                this.runtime.RCA.unblock_A_CommandQueue();
 
               }
-              clearInterval(this.sim_int);
+              this._cancelSimMotion();
               this.runtime.going=false;
               util.stackFrame.steps = this.check_65535(Math.round(args.DEGREES / DEGREE_RATIO))
               this.stepsInitValueLeft  =  this.runtime.RCA.getLeftPath();
@@ -1379,7 +1416,7 @@ robot_first_draw(util){
                     this.runtime.going = false;
                     return;
                   }
-                  clearInterval(this.sim_int);
+                  this._cancelSimMotion();
                     this.start_deg = simTarget.direction;
                   this.runtime.going=true;
                   let simpl=-30;
