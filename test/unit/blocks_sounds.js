@@ -71,3 +71,81 @@ test('playSound prioritizes sound name if given a string', t => {
     t.strictEqual(playedSound, 'fourth soundId');
     t.end();
 });
+
+// One shared player. Starting a new playback resolves the previous one, like scratch-audio.
+const makeReceivers = () => {
+    const sound = new Sound();
+    let finish = () => {};
+    const sprite = {
+        sounds: [{name: 'signal', soundId: 'id'}],
+        soundBank: {
+            playSound: () => {
+                finish();
+                return new Promise(resolve => {
+                    finish = resolve;
+                });
+            },
+            stopAllSounds: () => finish()
+        }
+    };
+    const broadcast = {};
+    const receiver = id => ({
+        target: {id, sprite},
+        thread: {broadcast, topBlock: 'receive', peekStack: () => 'play'}
+    });
+    sound.runtime = {targets: [receiver('original').target]};
+    const args = {SOUND_MENU: 'signal'};
+    return {
+        sound,
+        receiver,
+        wait: u => sound.playSoundAndWait(args, u),
+        start: u => sound.playSound(args, u),
+        finish: () => finish()
+    };
+};
+
+test('broadcast receivers wait for the last clone playing the same sound', async t => {
+    const {wait, receiver, finish} = makeReceivers();
+    const stopped = [];
+    const handlers = ['original', 'clone1', 'clone2'].map(id =>
+        wait(receiver(id)).then(() => stopped.push(id))
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    t.same(stopped, [], 'no receiver reached stop all early');
+    finish();
+    await Promise.all(handlers);
+    t.same(stopped.sort(), ['clone1', 'clone2', 'original']);
+});
+
+test('other sends, handlers and later turns still interrupt an earlier sound', async t => {
+    for (const change of [{broadcast: {}}, {topBlock: 'other'}, {peekStack: () => 'elsewhere'}, null]) {
+        const {wait, receiver, finish} = makeReceivers();
+        const first = wait(receiver('original'));
+        const clone = receiver('clone');
+        if (change) Object.assign(clone.thread, change);
+        else await Promise.resolve();
+        const second = wait(clone);
+        t.not(first, second);
+        let resumed = false;
+        first.then(() => {
+            resumed = true;
+        });
+        await new Promise(resolve => setImmediate(resolve));
+        t.ok(resumed, 'previous wait ended on interruption');
+        finish();
+        await second;
+    }
+});
+
+test('explicit sound stop releases all receivers and start sound stays nonblocking', async t => {
+    const {sound, wait, start, receiver, finish} = makeReceivers();
+    const original = receiver('original');
+    const clone = receiver('clone');
+    const handlers = [wait(original), wait(clone)];
+    sound.stopAllSounds();
+    await Promise.all(handlers);
+    const previous = wait(original);
+    t.equal(start(clone), undefined);
+    await previous;
+    finish();
+});

@@ -17,6 +17,7 @@ class Scratch3SoundBlocks {
         this.runtime = runtime;
 
         this.waitingSounds = {};
+        this.broadcastPlaybacks = new Map();
 
         // Clear sound effects on green flag and stop button events.
         this.stopAllSounds = this.stopAllSounds.bind(this);
@@ -170,12 +171,47 @@ class Scratch3SoundBlocks {
             if (sprite.soundBank) {
                 if (storeWaiting === STORE_WAITING) {
                     this._addWaitingSound(target.id, soundId);
+                    if (util.thread && util.thread.broadcast) {
+                        return this._playBroadcastSound(target, soundId, util.thread);
+                    }
                 } else {
                     this._removeWaitingSound(target.id, soundId);
                 }
+                this.broadcastPlaybacks.delete(soundId);
                 return sprite.soundBank.playSound(target, soundId);
             }
         }
+    }
+
+    /**
+     * scratch-audio gives the last clone the shared player, ending the previous
+     * playback immediately. Keep that ownership and its effects. Copies of the
+     * same block started together must all wait for the last playback.
+     * @param {Target} target Receiver of the message.
+     * @param {string} soundId Sound in the sprite's bank.
+     * @param {Thread} thread Running message handler.
+     * @returns {Promise} Completion of the shared playback.
+     */
+    _playBroadcastSound (target, soundId, thread) {
+        const bank = target.sprite.soundBank;
+        const playback = bank.playSound(target, soundId);
+        const block = thread.peekStack();
+        const pending = this.broadcastPlaybacks.get(soundId);
+        if (pending && pending.broadcast === thread.broadcast && pending.bank === bank &&
+            pending.hat === thread.topBlock && pending.block === block && pending.target !== target) {
+            pending.target = target;
+            pending.playback = playback;
+            return pending.done;
+        }
+
+        const group = {broadcast: thread.broadcast, bank, hat: thread.topBlock, block, target, playback};
+        this.broadcastPlaybacks.set(soundId, group);
+        // The sequencer steps receivers synchronously. A later turn starts a new group.
+        group.done = Promise.resolve().then(() => {
+            if (this.broadcastPlaybacks.get(soundId) === group) this.broadcastPlaybacks.delete(soundId);
+            return group.playback;
+        });
+        return group.done;
     }
 
     _addWaitingSound (targetId, soundId) {
@@ -227,6 +263,7 @@ class Scratch3SoundBlocks {
     }
 
     stopAllSounds () {
+        this.broadcastPlaybacks.clear();
         if (this.runtime.targets === null) return;
         const allTargets = this.runtime.targets;
         for (let i = 0; i < allTargets.length; i++) {

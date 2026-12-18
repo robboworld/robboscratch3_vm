@@ -8,6 +8,12 @@ const Target = require('../../src/engine/target');
 const Thread = require('../../src/engine/thread');
 const Variable = require('../../src/engine/variable');
 
+// Runtime also registers the robot and copter packages in hardware-free event tests.
+const makeRuntime = () => new Runtime({
+    registerRobotIsScratchduinoCallback: () => {},
+    registerRobotIsRobboCallback: () => {}
+}, null, {get_coord: () => 0});
+
 test('#760 - broadcastAndWait', t => {
     const broadcastAndWaitBlock = {
         id: 'broadcastAndWaitBlock',
@@ -46,7 +52,7 @@ test('#760 - broadcastAndWait', t => {
         y: 0
     };
 
-    const rt = new Runtime();
+    const rt = makeRuntime();
     const e = new Event(rt);
     const b = new Blocks(rt);
     b.createBlock(broadcastAndWaitBlock);
@@ -100,8 +106,33 @@ test('#760 - broadcastAndWait', t => {
     t.end();
 });
 
+test('receivers share a broadcast only until the next send', t => {
+    const rt = makeRuntime();
+    const blocks = new Blocks(rt);
+    blocks.createBlock({
+        id: 'receive',
+        opcode: 'event_whenbroadcastreceived',
+        fields: {BROADCAST_OPTION: {id: 'msg', value: 'start'}},
+        inputs: {},
+        next: null,
+        parent: null,
+        shadow: false,
+        topLevel: true
+    });
+    rt.addTarget(new Target(rt, blocks));
+    rt.addTarget(new Target(rt, blocks));
+    const send = () => rt.startHats('event_whenbroadcastreceived', {BROADCAST_OPTION: 'start'});
+    const first = send();
+    const second = send();
+    t.equal(first.length, 2);
+    t.ok(first[0].broadcast);
+    t.equal(first[0].broadcast, first[1].broadcast);
+    t.not(first[0].broadcast, second[0].broadcast);
+    t.end();
+});
+
 test('When > hat - loudness', t => {
-    const rt = new Runtime();
+    const rt = makeRuntime();
     rt.audioEngine = {getLoudness: () => 10};
     const e = new Event(rt);
     const args = {

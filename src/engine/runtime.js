@@ -2114,6 +2114,11 @@ class Runtime extends EventEmitter {
             },
             optTarget
         );
+        // Distinguish clones receiving one broadcast from a later send of the same message.
+        if (requestedHatOpcode === 'event_whenbroadcastreceived' && newThreads.length > 1) {
+            const broadcast = {};
+            for (const thread of newThreads) thread.broadcast = broadcast;
+        }
         // For compatibility with Scratch 2, edge triggered hats need to be processed before
         // threads are stepped. See ScratchRuntime.as for original implementation
         newThreads.forEach(thread => {
