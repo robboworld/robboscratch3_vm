@@ -1,3 +1,5 @@
+const Cast = require('../util/cast');
+const MathUtil = require('../util/math-util');
 const TIME_DLYA_DEISTVIYA = 100;
 class Scratch3LaboratoryBlocks {
     constructor (runtime) {
@@ -269,9 +271,8 @@ class Scratch3LaboratoryBlocks {
         if (this.runtime.LCA.isLabReadyToAcceptCommand())
          {
           
-            //  console.log(`lab_digital_pin_set_pwm_value pin: ${args.LAB_DIGITAL_PIN} pwm_value: ${args.PWM_VALUE} `);
-
-            this.runtime.LCA.setDigitalPWM(args.LAB_DIGITAL_PIN,args.PWM_VALUE,0);
+            const value = MathUtil.clamp(Math.round(Cast.toNumber(args.PWM_VALUE)), 0, 255);
+            this.runtime.LCA.setDigitalPWM(args.LAB_DIGITAL_PIN, value, 0);
             this.runtime.LCA.unblock_A_CommandQueue();
         }
         else{

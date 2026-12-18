@@ -45,6 +45,7 @@ class Scratch3RobotBlocks {
             newcat_go_dig:this.newcat_go_dig,
             newcat_go_anal:this.newcat_go_anal,
             newcat_go_sonic:this.newcat_go_sonic,
+            newcat_go_sonic_d9:this.newcat_go_sonic,
             newcat_set_hum:this.newcat_set_hum,
             newcat_set_pult:this.newcat_set_pult,
             newcat_set_text:this.newcat_set_text,
@@ -95,7 +96,9 @@ class Scratch3RobotBlocks {
     }
     newcat_set_dig(args,util)
     {
-    this.runtime.ACA.setDigitalPin(Number(args.PIN),Number(args.HIGH_LOW));
+        // A reporter can replace the dropdown. Only bit 7 encodes the level.
+        const level = Cast.toNumber(args.HIGH_LOW) === 0 ? 0 : 1;
+        this.runtime.ACA.setDigitalPin(Number(args.PIN), level);
     }
     newcat_go_dig(args,util)
     {
@@ -115,7 +118,11 @@ class Scratch3RobotBlocks {
     }
     newcat_go_sonic(args,util)
     {
-    this.runtime.ACA.set_sonic(Number(args.SOSONIC),Number(args.PIN2));
+        // Firmware v3 uses D9 for both sensors and indexes its sensor array by Echo.
+        const echo = Cast.toNumber(args.SOSONIC);
+        if (echo === 2 || echo === 3) {
+            this.runtime.ACA.set_sonic(echo, 9);
+        }
     }
 
     newcat_servo(args,util)
