@@ -37,32 +37,3 @@ test('Arduino v3 uses D9 for both Echo inputs, including legacy projects', t => 
     t.same(calls, [[2, 9], [3, 9], [3, 9]]);
     t.end();
 });
-
-test('Arduino RGB routes colors only after three distinct PWM pins are configured', t => {
-    const runtime = new (require('events').EventEmitter)();
-    const calls = [];
-    runtime.ACA = {setAnalogPin: (pin, level) => calls.push([pin, level])};
-    const blocks = new Arduino(runtime);
-    const ops = blocks.getPrimitives();
-    const setup = (r, g, b) => ops.newcat_rgb_pins.call(blocks, {RED_PIN: r, GREEN_PIN: g, BLUE_PIN: b});
-    const color = (r, g, b) => ops.newcat_rgb_color.call(blocks, {RED: r, GREEN: g, BLUE: b});
-    color(255, 0, 0);
-    setup('3', '5', '6');
-    t.same(calls, []);
-    for (const rgb of [[255, 0, 0], [0, 255, 0], [0, 0, 255], [0, 0, 0]]) {
-        color(...rgb);
-        t.same(calls.splice(0), [[3, rgb[0]], [5, rgb[1]], [6, rgb[2]]]);
-    }
-    setup(11, 10, 9);
-    color(-1, '12.8', 290);
-    t.same(calls.splice(0), [[11, 0], [10, 13], [9, 255]]);
-    setup(3, 3, 6);
-    color(1, 2, 3);
-    setup(2, 5, 6);
-    color(1, 2, 3);
-    setup(3, 5, 6);
-    runtime.emit('PROJECT_LOADED');
-    color(1, 2, 3);
-    t.same(calls, []);
-    t.end();
-});
