@@ -11,6 +11,10 @@ class Scratch3RobotBlocks {
          */
          this.SensorsData=[];
          this.runtime = runtime;
+         this.rgbPins = null;
+         if (runtime && runtime.on) {
+             runtime.on('PROJECT_LOADED', () => { this.rgbPins = null; });
+         }
          this.timer=0;
          this.first_a=1;
          this.first_d=1;
@@ -35,6 +39,8 @@ class Scratch3RobotBlocks {
      */
     getPrimitives () {
         return {
+            newcat_rgb_pins: this.newcat_rgb_pins,
+            newcat_rgb_color: this.newcat_rgb_color,
             newcat_set_ana:this.newcat_set_ana,
             newcat_set_dig:this.newcat_set_dig,
             newcat_read_ana:this.newcat_read_ana,
@@ -67,6 +73,20 @@ class Scratch3RobotBlocks {
             return (value < 0)?0:(value > 255)?255:value;
 
     }
+    newcat_rgb_pins (args) {
+        const pins = [args.RED_PIN, args.GREEN_PIN, args.BLUE_PIN].map(Number);
+        const valid = pins.every(pin => [3, 5, 6, 9, 10, 11].includes(pin));
+        this.rgbPins = valid && new Set(pins).size === 3 ? pins : null;
+    }
+
+    newcat_rgb_color (args) {
+        if (!this.rgbPins) return;
+        [args.RED, args.GREEN, args.BLUE].forEach((value, index) => {
+            const level = Math.round(MathUtil.clamp(Cast.toNumber(value), 0, 255));
+            this.runtime.ACA.setAnalogPin(this.rgbPins[index], level);
+        });
+    }
+
     newcat_set_ana(args,util)
     {
     this.runtime.ACA.setAnalogPin(Number(args.PWM_PINS), this.check_0_and_255(Number(args.NUM)));
