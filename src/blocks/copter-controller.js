@@ -1420,7 +1420,13 @@ class CopterController {
                 // Sent right away: the block must not finish before the copter got its command.
                 this.QCA.goToHighLevel(dx, dy, dz, dyawDeg * Math.PI / 180, durationS,
                     {relative: true, forceLegacy: true});
+                // For short steps the starting pose already satisfies both tolerances.
+                // Let the planner execute the step before a loop can issue the next one.
+                const endMs = Date.now() + (durationS * 1000);
+                const startsWithinTolerance = pathLen < HARDWARE_POS_TOL_M &&
+                    Math.abs(this._shortestYawDeltaDeg(this.yaw, this.yaw + dyawDeg)) < HARDWARE_YAW_TOL_DEG;
                 return {
+                    earliestFinishMs: startsWithinTolerance ? endMs : 0,
                     skip: false,
                     landAfter: landAfter,
                     landing: false,
@@ -1428,7 +1434,7 @@ class CopterController {
                     ty: this.y + dy,
                     tz: tz,
                     tyawDeg: this.yaw + dyawDeg,
-                    deadlineMs: Date.now() + (durationS * 1000) + HARDWARE_HL_EXTRA_WAIT_MS
+                    deadlineMs: endMs + HARDWARE_HL_EXTRA_WAIT_MS
                 };
             },
             dispatch: () => {
@@ -1454,7 +1460,7 @@ class CopterController {
                     Math.hypot(x - context.tx, y - context.ty, z - context.tz) < HARDWARE_POS_TOL_M;
                 const atHeading = !Number.isFinite(yawDeg) ||
                     Math.abs(this._shortestYawDeltaDeg(yawDeg, context.tyawDeg)) < HARDWARE_YAW_TOL_DEG;
-                const reached = atPoint && atHeading;
+                const reached = atPoint && atHeading && Date.now() >= context.earliestFinishMs;
                 const deadlineReached = Date.now() >= context.deadlineMs;
                 if ((reached || deadlineReached) && context.landAfter) {
                     const landOpts = {velocityMps: this._hardwareSpeedMps()};

@@ -186,3 +186,66 @@ test('critical battery during a move drops the block without flying on', t => {
     t.equal(qca.calls.goTo.length, 1);
     t.end();
 });
+
+test('repeat 3 sends three consecutive flight commands through the VM', t => {
+    const Runtime = require('../../src/engine/runtime');
+    const Target = require('../../src/engine/target');
+    const qca = makeQca();
+    const runtime = new Runtime({
+        registerRobotIsScratchduinoCallback: () => {},
+        registerRobotIsRobboCallback: () => {}
+    }, null, qca);
+    const target = new Target(runtime);
+    runtime.targets.push(target);
+    target.blocks.createBlock({
+        id: 'loop', opcode: 'control_repeat', topLevel: true, parent: null, next: null,
+        fields: {TIMES: {name: 'TIMES', value: 3}},
+        inputs: {SUBSTACK: {name: 'SUBSTACK', block: 'fly'}}
+    });
+    target.blocks.createBlock({
+        id: 'fly', opcode: 'copter_fly', parent: 'loop', next: null, inputs: {},
+        fields: {
+            AMOUNT: {name: 'AMOUNT', value: 0.05},
+            DIRECTION: {name: 'DIRECTION', value: 'forward'},
+            UNIT: {name: 'UNIT', value: 'meters'}
+        }
+    });
+    const thread = runtime._pushThread('loop', target);
+    const coordinator = runtime._copterSimBlocks.commandCoordinator;
+    const now = Date.now;
+    let clock = now();
+    Date.now = () => clock;
+    try {
+        for (let i = 1; i <= 3; i++) {
+            runtime.sequencer.stepThread(thread);
+            t.equal(qca.calls.goTo.length, i, 'one new movement');
+            const move = qca.calls.goTo[i - 1];
+            if (!move) break;
+            clock += 10;
+            runtime.sequencer.stepThread(thread);
+            t.ok(coordinator.activeCommand, 'initial telemetry within 7 cm does not finish the move');
+            clock += move.durationS * 1000;
+            qca.pose.x += move.dx;
+            runtime.sequencer.stepThread(thread);
+            t.notOk(coordinator.activeCommand, 'finished after planned movement');
+        }
+        runtime.sequencer.stepThread(thread);
+        t.equal(thread.status, Thread.STATUS_DONE, 'loop finished');
+        t.equal(qca.calls.goTo.length, 3, 'one command per iteration');
+        near(t, qca.pose.x, 0.15, 'three 5 cm steps');
+    } finally {
+        Date.now = now;
+        coordinator.cancel('projectStopAll');
+    }
+    t.end();
+});
+
+test('a small turn waits even though the initial heading is within five degrees', t => {
+    const {runtime, copter} = makeCopter(t);
+    const util = makeUtil(runtime, 'turn');
+    const turn = () => copter.copter_rotate({SIDE: 'left', DEGREES: 3}, util);
+    turn();
+    turn();
+    t.ok(copter.commandCoordinator.activeCommand, 'still turning');
+    t.end();
+});

@@ -24,7 +24,7 @@ const loadDcaModule = function (filePath, stubs) {
     const module = {exports: {}};
     moduleCache[resolved] = module;
     const localRequire = spec => (spec.startsWith('.') ?
-        loadDcaModule(path.resolve(path.dirname(resolved), spec), stubs) :
+        loadDcaModule(path.resolve(path.dirname(fs.realpathSync(resolved)), spec), stubs) :
         require(spec)); // eslint-disable-line global-require
     // eslint-disable-next-line no-new-func
     const fn = new Function('module', 'exports', 'require', code);
